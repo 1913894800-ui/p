@@ -1,0 +1,455 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>鹈鹕骑自行车</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            background-color: #87CEEB;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        }
+        canvas {
+            display: block;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.15);
+        }
+        .hint {
+            position: absolute;
+            top: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            background: rgba(255, 255, 255, 0.85);
+            padding: 8px 18px;
+            border-radius: 20px;
+            font-size: 14px;
+            color: #334155;
+            pointer-events: none;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.08);
+        }
+    </style>
+</head>
+<body>
+    <div class="hint">🖱️ 点击画面加速骑行 | ⌨️ 按空格键让鹈鹕张嘴打招呼</div>
+    <canvas id="scene"></canvas>
+
+    <script>
+        const canvas = document.getElementById('scene');
+        const ctx = canvas.getContext('2d');
+
+        // 自适应全屏
+        function resize() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+        }
+        window.addEventListener('resize', resize);
+        resize();
+
+        // 动画状态变量
+        let time = 0;
+        let baseSpeed = 4;
+        let boost = 0;
+        let mouthOpen = 0; // 嘴巴张开程度 (0 ~ 1)
+        let mouthTarget = 0;
+
+        // 交互事件
+        window.addEventListener('mousedown', () => {
+            boost = 6; // 点击加速
+        });
+        window.addEventListener('keydown', (e) => {
+            if (e.code === 'Space') {
+                mouthTarget = 1;
+                setTimeout(() => { mouthTarget = 0; }, 450);
+            }
+        });
+
+        // 背景云朵数据
+        const clouds = Array.from({ length: 6 }, (_, i) => ({
+            x: i * 320 + Math.random() * 100,
+            y: 60 + Math.random() * 140,
+            scale: 0.6 + Math.random() * 0.6,
+            speed: 0.3 + Math.random() * 0.4
+        }));
+
+        // 远景山丘和树木偏移
+        let hillOffset = 0;
+        let roadOffset = 0;
+
+        // 绘制云朵
+        function drawCloud(x, y, scale) {
+            ctx.save();
+            ctx.translate(x, y);
+            ctx.scale(scale, scale);
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
+            ctx.beginPath();
+            ctx.arc(0, 0, 30, 0, Math.PI * 2);
+            ctx.arc(25, -10, 35, 0, Math.PI * 2);
+            ctx.arc(55, 0, 28, 0, Math.PI * 2);
+            ctx.arc(25, 10, 25, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
+        }
+
+        // 绘制自行车轮子
+        function drawWheel(x, y, radius, angle) {
+            ctx.save();
+            ctx.translate(x, y);
+            ctx.rotate(angle);
+
+            // 轮胎
+            ctx.beginPath();
+            ctx.arc(0, 0, radius, 0, Math.PI * 2);
+            ctx.lineWidth = 8;
+            ctx.strokeStyle = '#1E293B';
+            ctx.stroke();
+
+            // 轮圈内环
+            ctx.beginPath();
+            ctx.arc(0, 0, radius - 5, 0, Math.PI * 2);
+            ctx.lineWidth = 2;
+            ctx.strokeStyle = '#94A3B8';
+            ctx.stroke();
+
+            // 辐条
+            ctx.lineWidth = 1.5;
+            ctx.strokeStyle = '#CBD5E1';
+            for (let i = 0; i < 8; i++) {
+                const a = (i * Math.PI) / 4;
+                ctx.beginPath();
+                ctx.moveTo(0, 0);
+                ctx.lineTo(Math.cos(a) * (radius - 5), Math.sin(a) * (radius - 5));
+                ctx.stroke();
+            }
+
+            // 轮毂
+            ctx.beginPath();
+            ctx.arc(0, 0, 6, 0, Math.PI * 2);
+            ctx.fillStyle = '#475569';
+            ctx.fill();
+
+            ctx.restore();
+        }
+
+        // 计算双关节逆向运动学 (IK) 用于腿部弯曲
+        function solveLegIK(hipX, hipY, footX, footY, thighLen, shinLen) {
+            const dx = footX - hipX;
+            const dy = footY - hipY;
+            const dist = Math.min(Math.hypot(dx, dy), thighLen + shinLen - 1);
+            const angleToFoot = Math.atan2(dy, dx);
+            const cosAngle = (thighLen * thighLen + dist * dist - shinLen * shinLen) / (2 * thighLen * dist);
+            const kneeOffset = Math.acos(Math.max(-1, Math.min(1, cosAngle)));
+            // 膝盖向前弯曲 (-kneeOffset)
+            const kneeAngle = angleToFoot - kneeOffset;
+            return {
+                x: hipX + Math.cos(kneeAngle) * thighLen,
+                y: hipY + Math.sin(kneeAngle) * thighLen
+            };
+        }
+
+        // 绘制主场景
+        function draw() {
+            const w = canvas.width;
+            const h = canvas.height;
+            const groundY = h * 0.78;
+
+            // 1. 天空渐变
+            const skyGrad = ctx.createLinearGradient(0, 0, 0, groundY);
+            skyGrad.addColorStop(0, '#60A5FA');
+            skyGrad.addColorStop(1, '#BAE6FD');
+            ctx.fillStyle = skyGrad;
+            ctx.fillRect(0, 0, w, groundY);
+
+            // 太阳
+            ctx.fillStyle = '#FDE047';
+            ctx.beginPath();
+            ctx.arc(w * 0.85, h * 0.18, 45, 0, Math.PI * 2);
+            ctx.fill();
+
+            // 2. 云朵
+            const currentSpeed = baseSpeed + boost;
+            clouds.forEach(c => {
+                c.x -= c.speed + currentSpeed * 0.15;
+                if (c.x < -120) c.x = w + 120;
+                drawCloud(c.x, c.y, c.scale);
+            });
+
+            // 3. 远景绿丘
+            hillOffset = (hillOffset + currentSpeed * 0.4) % 800;
+            ctx.fillStyle = '#4ADE80';
+            ctx.beginPath();
+            ctx.moveTo(0, groundY);
+            for (let x = -800; x <= w + 800; x += 400) {
+                const hx = x - hillOffset;
+                ctx.quadraticCurveTo(hx + 200, groundY - 120, hx + 400, groundY);
+            }
+            ctx.lineTo(w, groundY);
+            ctx.fill();
+
+            // 4. 地面与公路
+            ctx.fillStyle = '#22C55E';
+            ctx.fillRect(0, groundY, w, h - groundY);
+
+            // 柏油路面
+            const roadTop = groundY - 10;
+            const roadHeight = 55;
+            ctx.fillStyle = '#334155';
+            ctx.fillRect(0, roadTop, w, roadHeight);
+
+            // 路面白色虚线
+            roadOffset = (roadOffset + currentSpeed * 2.2) % 120;
+            ctx.fillStyle = '#F8FAFC';
+            for (let x = -120; x < w + 120; x += 120) {
+                ctx.fillRect(x - roadOffset, roadTop + roadHeight / 2 - 3, 60, 6);
+            }
+
+            // ==========================================
+            // 5. 绘制自行车与鹈鹕 (居中)
+            // ==========================================
+            const centerX = w * 0.5;
+            const wheelRadius = 42;
+            const wheelY = roadTop + 12 - wheelRadius;
+            const rearWheelX = centerX - 75;
+            const frontWheelX = centerX + 75;
+
+            // 车轮与踏板角度更新
+            time += currentSpeed * 0.035;
+            boost *= 0.95; // 阻力衰减
+            mouthOpen += (mouthTarget - mouthOpen) * 0.25;
+
+            const pedalAngle = time;
+            const bounce = Math.abs(Math.sin(pedalAngle)) * 3; // 踩踏时的轻微上下颠簸
+
+            // 车架关键坐标
+            const crankX = centerX - 10;
+            const crankY = wheelY + 5;
+            const seatPostX = centerX - 35;
+            const seatPostY = wheelY - 68 + bounce * 0.5;
+            const headTubeX = centerX + 48;
+            const headTubeY = wheelY - 72 + bounce * 0.3;
+            const handlebarX = headTubeX - 8;
+            const handlebarY = headTubeY - 25;
+
+            // 脚踏板坐标 (左脚在后，右脚在前)
+            const crankLen = 20;
+            const leftPedalX = crankX + Math.cos(pedalAngle + Math.PI) * crankLen;
+            const leftPedalY = crankY + Math.sin(pedalAngle + Math.PI) * crankLen;
+            const rightPedalX = crankX + Math.cos(pedalAngle) * crankLen;
+            const rightPedalY = crankY + Math.sin(pedalAngle) * crankLen;
+
+            // 鹈鹕臀部坐标
+            const hipX = seatPostX - 5;
+            const hipY = seatPostY - 14;
+
+            // --- 后脚 (左腿，颜色稍深以体现层次) ---
+            const leftKnee = solveLegIK(hipX, hipY, leftPedalX, leftPedalY, 34, 34);
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
+            ctx.strokeStyle = '#D97706';
+            ctx.lineWidth = 7;
+            ctx.beginPath();
+            ctx.moveTo(hipX, hipY);
+            ctx.lineTo(leftKnee.x, leftKnee.y);
+            ctx.lineTo(leftPedalX, leftPedalY);
+            ctx.stroke();
+            // 左蹼足
+            ctx.fillStyle = '#D97706';
+            ctx.beginPath();
+            ctx.ellipse(leftPedalX + 6, leftPedalY + 2, 12, 5, 0.1, 0, Math.PI * 2);
+            ctx.fill();
+
+            // --- 自行车车轮 ---
+            drawWheel(rearWheelX, wheelY, wheelRadius, pedalAngle * 1.4);
+            drawWheel(frontWheelX, wheelY, wheelRadius, pedalAngle * 1.4);
+
+            // --- 自行车车架 (亮红色) ---
+            ctx.strokeStyle = '#EF4444';
+            ctx.lineWidth = 6;
+            ctx.beginPath();
+            // 后叉
+            ctx.moveTo(rearWheelX, wheelY);
+            ctx.lineTo(crankX, crankY);
+            ctx.lineTo(seatPostX, seatPostY);
+            ctx.lineTo(rearWheelX, wheelY);
+            // 前三角
+            ctx.moveTo(seatPostX, seatPostY);
+            ctx.lineTo(headTubeX, headTubeY);
+            ctx.lineTo(crankX, crankY);
+            // 前叉与车把立管
+            ctx.moveTo(frontWheelX, wheelY);
+            ctx.lineTo(headTubeX, headTubeY);
+            ctx.lineTo(handlebarX, handlebarY);
+            ctx.stroke();
+
+            // 车把横杆
+            ctx.strokeStyle = '#475569';
+            ctx.lineWidth = 5;
+            ctx.beginPath();
+            ctx.moveTo(handlebarX - 10, handlebarY);
+            ctx.lineTo(handlebarX + 12, handlebarY + 4);
+            ctx.stroke();
+
+            // 车座
+            ctx.fillStyle = '#1E293B';
+            ctx.beginPath();
+            ctx.ellipse(seatPostX - 2, seatPostY - 5, 16, 6, -0.1, 0, Math.PI * 2);
+            ctx.fill();
+
+            // 牙盘
+            ctx.fillStyle = '#94A3B8';
+            ctx.beginPath();
+            ctx.arc(crankX, crankY, 11, 0, Math.PI * 2);
+            ctx.fill();
+
+            // --- 绘制鹈鹕身体 ---
+            const bodyX = seatPostX - 8;
+            const bodyY = seatPostY - 38 + bounce;
+
+            // 尾巴羽毛
+            ctx.fillStyle = '#E2E8F0';
+            ctx.beginPath();
+            ctx.moveTo(bodyX - 25, bodyY + 10);
+            ctx.lineTo(bodyX - 48, bodyY + 2);
+            ctx.lineTo(bodyX - 42, bodyY + 18);
+            ctx.closePath();
+            ctx.fill();
+
+            // 躯干 (胖乎乎的白色羽毛)
+            ctx.fillStyle = '#FFFFFF';
+            ctx.beginPath();
+            ctx.ellipse(bodyX, bodyY, 32, 24, -0.25, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.lineWidth = 2;
+            ctx.strokeStyle = '#CBD5E1';
+            ctx.stroke();
+
+            // 优雅弯曲的脖子与头部
+            const headX = bodyX + 34;
+            const headY = bodyY - 46 + Math.sin(pedalAngle * 2) * 2;
+
+            ctx.strokeStyle = '#FFFFFF';
+            ctx.lineWidth = 20;
+            ctx.beginPath();
+            ctx.moveTo(bodyX + 14, bodyY - 10);
+            ctx.quadraticCurveTo(bodyX + 10, headY + 15, headX, headY);
+            ctx.stroke();
+
+            // 围巾 (迎风飘扬的红色围巾)
+            const scarfY = bodyY - 22;
+            ctx.strokeStyle = '#DC2626';
+            ctx.lineWidth = 9;
+            ctx.beginPath();
+            ctx.moveTo(bodyX + 8, scarfY);
+            ctx.lineTo(bodyX + 24, scarfY + 2);
+            ctx.stroke();
+            // 飘动的围巾尾端
+            ctx.beginPath();
+            ctx.moveTo(bodyX + 10, scarfY);
+            const wave = Math.sin(time * 2.5) * 8;
+            ctx.quadraticCurveTo(bodyX - 20, scarfY - 10 + wave, bodyX - 50, scarfY - 4 - wave);
+            ctx.stroke();
+
+            // 头部轮廓
+            ctx.fillStyle = '#FFFFFF';
+            ctx.beginPath();
+            ctx.arc(headX, headY, 16, 0, Math.PI * 2);
+            ctx.fill();
+
+            // 头顶呆毛
+            ctx.strokeStyle = '#CBD5E1';
+            ctx.lineWidth = 2.5;
+            ctx.beginPath();
+            ctx.moveTo(headX - 4, headY - 15);
+            ctx.quadraticCurveTo(headX - 12, headY - 26, headX - 18, headY - 22);
+            ctx.stroke();
+
+            // --- 鹈鹕标志性大长嘴与喉囊 ---
+            ctx.save();
+            ctx.translate(headX + 10, headY - 2);
+
+            // 下喙与橙黄色大喉囊 (随 mouthOpen 向下张开)
+            ctx.save();
+            ctx.rotate(mouthOpen * 0.38);
+            ctx.fillStyle = '#F59E0B';
+            ctx.beginPath();
+            ctx.moveTo(0, 4);
+            ctx.lineTo(72, 6);
+            // 饱满的喉囊曲线
+            ctx.bezierCurveTo(60, 32 + mouthOpen * 10, 18, 34 + mouthOpen * 10, -4, 12);
+            ctx.closePath();
+            ctx.fill();
+            ctx.strokeStyle = '#D97706';
+            ctx.lineWidth = 2;
+            ctx.stroke();
+            ctx.restore();
+
+            // 上喙 (带钩状尖端)
+            ctx.save();
+            ctx.rotate(-mouthOpen * 0.15);
+            ctx.fillStyle = '#FBBF24';
+            ctx.beginPath();
+            ctx.moveTo(0, -6);
+            ctx.lineTo(74, 0);
+            ctx.quadraticCurveTo(78, 4, 72, 8); // 嘴尖小弯钩
+            ctx.lineTo(0, 4);
+            ctx.closePath();
+            ctx.fill();
+            ctx.strokeStyle = '#D97706';
+            ctx.lineWidth = 2;
+            ctx.stroke();
+            ctx.restore();
+
+            ctx.restore();
+
+            // 眼睛 (戴着酷酷的骑行护目镜或圆眼睛)
+            ctx.fillStyle = '#0F172A';
+            ctx.beginPath();
+            ctx.arc(headX + 4, headY - 4, 3.2, 0, Math.PI * 2);
+            ctx.fill();
+            // 眼神高光
+            ctx.fillStyle = '#FFFFFF';
+            ctx.beginPath();
+            ctx.arc(headX + 5, headY - 5, 1.2, 0, Math.PI * 2);
+            ctx.fill();
+
+            // --- 前脚 (右腿，亮橙色) ---
+            const rightKnee = solveLegIK(hipX + 4, hipY + 2, rightPedalX, rightPedalY, 34, 34);
+            ctx.strokeStyle = '#F59E0B';
+            ctx.lineWidth = 7.5;
+            ctx.beginPath();
+            ctx.moveTo(hipX + 4, hipY + 2);
+            ctx.lineTo(rightKnee.x, rightKnee.y);
+            ctx.lineTo(rightPedalX, rightPedalY);
+            ctx.stroke();
+
+            // 右蹼足
+            ctx.fillStyle = '#F59E0B';
+            ctx.beginPath();
+            ctx.ellipse(rightPedalX + 6, rightPedalY + 2, 13, 5.5, 0.1, 0, Math.PI * 2);
+            ctx.fill();
+
+            // --- 翅膀 (前伸握住车把) ---
+            ctx.fillStyle = '#F1F5F9';
+            ctx.strokeStyle = '#94A3B8';
+            ctx.lineWidth = 2.5;
+            ctx.beginPath();
+            ctx.moveTo(bodyX - 6, bodyY - 8);
+            ctx.quadraticCurveTo(bodyX + 25, bodyY - 22, handlebarX + 2, handlebarY + 2);
+            ctx.quadraticCurveTo(bodyX + 22, bodyY + 6, bodyX - 6, bodyY + 8);
+            ctx.closePath();
+            ctx.fill();
+            ctx.stroke();
+
+            requestAnimationFrame(draw);
+        }
+
+        // 启动动画
+        draw();
+    </script>
+</body>
+</html>
